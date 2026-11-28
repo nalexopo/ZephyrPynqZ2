@@ -1,0 +1,436 @@
+From eeb0dc3072a789347a3fb2167aa52a864471f0f2 Mon Sep 17 00:00:00 2001
+From: Nikos Alexo <nalexopo@gmail.com>
+Date: Sat, 28 Nov 2026 21:33:32 +0200
+Subject: [PATCH 1/2] First draft with working ethernet
+
+---
+ arch/arm/core/cortex_a_r/cache.c | 140 ++++++++++++++++++++++++++++++-
+ soc/xlnx/zynq7000/Kconfig        |  14 ++++
+ soc/xlnx/zynq7000/common/soc.c   |  78 +++++++++++++++++
+ soc/xlnx/zynq7000/common/soc.h   |   8 ++
+ 4 files changed, 239 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/core/cortex_a_r/cache.c b/arch/arm/core/cortex_a_r/cache.c
+index 079500646ba..1df3836bb5a 100644
+--- a/arch/arm/core/cortex_a_r/cache.c
++++ b/arch/arm/core/cortex_a_r/cache.c
+@@ -9,7 +9,11 @@
+  * @brief Cortex-A/R AArch32 L1-cache maintenance operations.
+  *
+  * This module implement the cache API for Cortex-A/R AArch32 cores using CMSIS.
+- * Only L1-cache maintenance operations is supported.
++ * L1-cache maintenance operations are supported. If the SoC header declares
++ * a PL310 (L2C-310) outer cache controller (__L2C_PRESENT == 1 and
++ * L2C_310_BASE), the data cache flush/invalidate operations also cover the
++ * outer cache, so that buffers shared with DMA masters that do not go
++ * through the L2 (e.g. the Zynq-7000 GEM) stay coherent.
+  */
+ 
+ #include <zephyr/kernel.h>
+@@ -23,6 +27,97 @@
+ 
+ #ifdef CONFIG_DCACHE
+ 
++#if defined(__L2C_PRESENT) && (__L2C_PRESENT == 1U)
++#define L2C_OUTER_CACHE 1
++
++/* PL310 line size is fixed at 32 bytes */
++#define L2C_LINE_SIZE		32U
++#define L2C_CONTROL_ENABLE	BIT(0)
++#define L2C_AUX_ASSOC_16WAY	BIT(16)
++
++static inline bool l2c_is_enabled(void)
++{
++	return (L2C_310->CONTROL & L2C_CONTROL_ENABLE) != 0U;
++}
++
++/*
++ * Apply a by-PA line operation (clean, invalidate or clean+invalidate) to
++ * every L2 line touched by [start, end). The SoCs using this code map memory
++ * 1:1, so virtual addresses are used as physical addresses. On PL310 r3p0
++ * and later the by-PA operations are atomic, so no completion polling.
++ */
++static void l2c_range_op(volatile uint32_t *op_reg, uintptr_t start,
++			 uintptr_t end)
++{
++	uintptr_t addr = start & ~(uintptr_t)(L2C_LINE_SIZE - 1U);
++
++	while (addr < end) {
++		*op_reg = (uint32_t)addr;
++		addr += L2C_LINE_SIZE;
++	}
++	L2C_Sync();
++}
++
++static void l2c_flush_range(uintptr_t start, uintptr_t end)
++{
++	if (l2c_is_enabled()) {
++		l2c_range_op(&L2C_310->CLEAN_LINE_PA, start, end);
++	}
++}
++
++static void l2c_flush_and_invd_range(uintptr_t start, uintptr_t end)
++{
++	if (l2c_is_enabled()) {
++		l2c_range_op(&L2C_310->CLEAN_INV_LINE_PA, start, end);
++	}
++}
++
++/*
++ * Invalidate [start, end) in L2. Partial lines at either end also hold data
++ * outside the range, so those are cleaned+invalidated instead.
++ */
++static void l2c_invd_range(uintptr_t start, uintptr_t end)
++{
++	const uintptr_t mask = L2C_LINE_SIZE - 1U;
++
++	if (!l2c_is_enabled() || (start >= end)) {
++		return;
++	}
++
++	if ((start & mask) != 0U) {
++		L2C_310->CLEAN_INV_LINE_PA = (uint32_t)(start & ~mask);
++		start = (start & ~mask) + L2C_LINE_SIZE;
++	}
++
++	if (((end & mask) != 0U) && (end > start)) {
++		end &= ~mask;
++		L2C_310->CLEAN_INV_LINE_PA = (uint32_t)end;
++	}
++
++	l2c_range_op(&L2C_310->INV_LINE_PA, start, end);
++}
++
++/* Clean (and optionally invalidate) the whole L2, by way */
++static void l2c_flush_all(bool invalidate)
++{
++	volatile uint32_t *way_reg;
++	uint32_t ways;
++
++	if (!l2c_is_enabled()) {
++		return;
++	}
++
++	way_reg = invalidate ? &L2C_310->CLEAN_INV_WAY : &L2C_310->CLEAN_WAY;
++	ways = ((L2C_310->AUX_CNT & L2C_AUX_ASSOC_16WAY) != 0U) ? 0xFFFFU : 0xFFU;
++
++	*way_reg = ways;
++	while ((*way_reg & ways) != 0U) {
++		/* Background operation, wait for completion */
++	}
++	L2C_Sync();
++}
++#endif /* __L2C_PRESENT */
++
+ static size_t dcache_line_size;
+ 
+ /**
+@@ -85,11 +180,20 @@ int arch_dcache_flush_all(void)
+ {
+ 	L1C_CleanDCacheAll();
+ 
++#ifdef L2C_OUTER_CACHE
++	barrier_dsync_fence_full();
++	l2c_flush_all(false);
++#endif
++
+ 	return 0;
+ }
+ 
+ int arch_dcache_invd_all(void)
+ {
++	/*
++	 * L1 only: invalidating the whole L2 would discard dirty data of
++	 * unrelated memory (stack, kernel objects, ...).
++	 */
+ 	L1C_InvalidateDCacheAll();
+ 
+ 	return 0;
+@@ -99,6 +203,11 @@ int arch_dcache_flush_and_invd_all(void)
+ {
+ 	L1C_CleanInvalidateDCacheAll();
+ 
++#ifdef L2C_OUTER_CACHE
++	barrier_dsync_fence_full();
++	l2c_flush_all(true);
++#endif
++
+ 	return 0;
+ }
+ 
+@@ -117,6 +226,12 @@ int arch_dcache_flush_range(void *start_addr, size_t size)
+ 		addr += line_size;
+ 	}
+ 
++#ifdef L2C_OUTER_CACHE
++	/* L1 write-backs must reach the L2 before it is cleaned */
++	barrier_dsync_fence_full();
++	l2c_flush_range((uintptr_t)start_addr, end_addr);
++#endif
++
+ 	return 0;
+ }
+ 
+@@ -128,6 +243,23 @@ int arch_dcache_invd_range(void *start_addr, size_t size)
+ 
+ 	line_size = arch_dcache_line_size_get();
+ 
++#ifdef L2C_OUTER_CACHE
++	/*
++	 * Invalidate the outer cache first, so that the L1 cannot refill
++	 * stale lines from the L2 after it has been invalidated. Dirty L1 data
++	 * in partial lines at both ends must reach the L2 before the L2
++	 * cleans+invalidates those lines.
++	 */
++	if ((addr & (line_size - 1)) != 0U) {
++		L1C_CleanDCacheMVA((void *)(addr & ~(line_size - 1)));
++	}
++	if ((end_addr & (line_size - 1)) != 0U) {
++		L1C_CleanDCacheMVA((void *)(end_addr & ~(line_size - 1)));
++	}
++	barrier_dsync_fence_full();
++	l2c_invd_range(addr, end_addr);
++#endif
++
+ 	/*
+ 	 * Clean and invalidate the partial cache lines at both ends of the
+ 	 * given range to prevent data corruption
+@@ -173,6 +305,12 @@ int arch_dcache_flush_and_invd_range(void *start_addr, size_t size)
+ 		addr += line_size;
+ 	}
+ 
++#ifdef L2C_OUTER_CACHE
++	/* L1 write-backs must reach the L2 before it is cleaned */
++	barrier_dsync_fence_full();
++	l2c_flush_and_invd_range((uintptr_t)start_addr, end_addr);
++#endif
++
+ 	return 0;
+ }
+ 
+diff --git a/soc/xlnx/zynq7000/Kconfig b/soc/xlnx/zynq7000/Kconfig
+index 478c5bb4010..95994eace95 100644
+--- a/soc/xlnx/zynq7000/Kconfig
++++ b/soc/xlnx/zynq7000/Kconfig
+@@ -7,4 +7,18 @@ if SOC_FAMILY_XILINX_ZYNQ7000
+ 
+ rsource "*/Kconfig"
+ 
++config SOC_ZYNQ7000_L2_CACHE
++	bool "Enable the PL310 L2 cache at boot"
++	depends on DCACHE
++	default y
++	help
++	  Initialize and enable the PL310 (L2C-310) L2 cache controller in
++	  soc_reset_hook(), using the same RAM latencies and auxiliary
++	  control settings as the Xilinx standalone BSP. The Xilinx FSBL
++	  disables the L2 before handing over, so without this option Zephyr
++	  runs with the L2 off. If the L2 is already enabled (e.g. by u-boot),
++	  its configuration is kept and it is only cleaned and invalidated.
++	  The data cache maintenance operations cover the L2 as well, so DMA
++	  drivers that use them stay coherent.
++
+ endif # SOC_FAMILY_XILINX_ZYNQ7000
+diff --git a/soc/xlnx/zynq7000/common/soc.c b/soc/xlnx/zynq7000/common/soc.c
+index b60b8377e12..f14cf01c9ec 100644
+--- a/soc/xlnx/zynq7000/common/soc.c
++++ b/soc/xlnx/zynq7000/common/soc.c
+@@ -8,6 +8,7 @@
+ #include <zephyr/devicetree.h>
+ #include <zephyr/sys/sys_io.h>
+ #include <zephyr/sys/util.h>
++#include <zephyr/sys/barrier.h>
+ 
+ #include <cmsis_core.h>
+ #include <zephyr/arch/arm/mmu/arm_mmu.h>
+@@ -16,6 +17,74 @@
+ /* System Level Control Registers (SLCR) */
+ #define SLCR_UNLOCK     0x0008
+ #define SLCR_UNLOCK_KEY 0xdf0d
++#define SLCR_L2C_RAM    0x0A1C
++
++#ifdef CONFIG_SOC_ZYNQ7000_L2_CACHE
++/*
++ * PL310 setup values, as used by the Xilinx standalone BSP (boot.S) and
++ * Linux for the Zynq-7000.
++ */
++#define L2C_TAG_RAM_CTRL	(L2C_310_BASE + 0x108)
++#define L2C_DATA_RAM_CTRL	(L2C_310_BASE + 0x10C)
++#define L2C_TAG_RAM_LATENCY	0x00000111U	/* 2 cycles setup/read/write */
++#define L2C_DATA_RAM_LATENCY	0x00000121U	/* 2 setup, 3 read, 2 write */
++/*
++ * Early BRESP, I/D prefetch, round-robin replacement, parity, event bus,
++ * 64 KiB way size (BSP default), plus the shared attribute override, so that
++ * the shareable normal memory Zephyr maps is cached as write-back in L2.
++ */
++#define L2C_AUX_CTRL_SET	0x72760000U
++#define L2C_AUX_ASSOC_16WAY	BIT(16)
++#define L2C_CONTROL_ENABLE	BIT(0)
++#define SLCR_L2C_RAM_CONFIG	0x00020202U
++
++static void l2c_way_op(volatile uint32_t *way_reg)
++{
++	uint32_t ways = (L2C_310->AUX_CNT & L2C_AUX_ASSOC_16WAY) ? 0xFFFFU : 0xFFU;
++
++	*way_reg = ways;
++	while ((*way_reg & ways) != 0U) {
++		/* Background operation, wait for completion */
++	}
++	L2C_310->CACHE_SYNC = 0U;
++}
++
++/*
++ * Runs from soc_reset_hook(), with the MMU and the L1 caches still off, so
++ * all CPU accesses bypass the L2 at this point.
++ */
++static void zynq_l2c_init(mm_reg_t slcr)
++{
++	if ((L2C_310->CONTROL & L2C_CONTROL_ENABLE) != 0U) {
++		/*
++		 * Already enabled by an earlier boot stage: the RAM latencies
++		 * and the auxiliary control register can only be changed
++		 * while the L2 is disabled, so keep them. Write back and drop
++		 * whatever it holds, as Zephyr's early init writes to DDR
++		 * with caches off.
++		 */
++		l2c_way_op(&L2C_310->CLEAN_INV_WAY);
++		return;
++	}
++
++	L2C_310->AUX_CNT |= L2C_AUX_CTRL_SET;
++	sys_write32(L2C_TAG_RAM_LATENCY, L2C_TAG_RAM_CTRL);
++	sys_write32(L2C_DATA_RAM_LATENCY, L2C_DATA_RAM_CTRL);
++
++	/* Contents are stale while disabled: invalidate, don't clean */
++	l2c_way_op(&L2C_310->INV_WAY);
++
++	/* Clear any pending L2 interrupts */
++	L2C_310->INTERRUPT_CLEAR = L2C_310->RAW_INT_STATUS;
++
++	/* L2 cache RAM timing, set by the Xilinx BSP before enabling the L2 */
++	sys_write32(SLCR_L2C_RAM_CONFIG, slcr + SLCR_L2C_RAM);
++
++	barrier_dsync_fence_full();
++	L2C_310->CONTROL = L2C_CONTROL_ENABLE;
++	barrier_dsync_fence_full();
++}
++#endif /* CONFIG_SOC_ZYNQ7000_L2_CACHE */
+ #define AXI_GPIO_MMU_ENTRY(id)\
+ 	MMU_REGION_FLAT_ENTRY("axigpio",\
+ 			      DT_REG_ADDR(id),\
+@@ -32,6 +101,11 @@ static const struct arm_mmu_region mmu_regions[] = {
+ 			      0xF8F00000,
+ 			      0x2000,
+ 			      MT_STRONGLY_ORDERED | MPERM_R | MPERM_W),
++	/* PL310 L2 cache controller, used by the arch cache maintenance code */
++	MMU_REGION_FLAT_ENTRY("l2c",
++			      L2C_310_BASE,
++			      0x1000,
++			      MT_STRONGLY_ORDERED | MPERM_R | MPERM_W),
+ 	MMU_REGION_FLAT_ENTRY("ocm",
+ 			      DT_REG_ADDR(DT_CHOSEN(zephyr_ocm)),
+ 			      DT_REG_SIZE(DT_CHOSEN(zephyr_ocm)),
+@@ -89,5 +163,9 @@ void soc_reset_hook(void)
+ 
+ 	/* Unlock System Level Control Registers (SLCR) */
+ 	sys_write32(SLCR_UNLOCK_KEY, addr + SLCR_UNLOCK);
++
++#ifdef CONFIG_SOC_ZYNQ7000_L2_CACHE
++	zynq_l2c_init(addr);
++#endif
+ #endif
+ }
+diff --git a/soc/xlnx/zynq7000/common/soc.h b/soc/xlnx/zynq7000/common/soc.h
+index 5ce52301703..1468307dbae 100644
+--- a/soc/xlnx/zynq7000/common/soc.h
++++ b/soc/xlnx/zynq7000/common/soc.h
+@@ -15,6 +15,14 @@
+ 
+ #define __CORTEX_A 9U
+ 
++/*
++ * PL310 (L2C-310) outer cache controller, part of the A9 MPCore block.
++ * Enables the CMSIS L2C_310 register definitions, which the Cortex-A/R
++ * cache maintenance code uses for outer cache operations.
++ */
++#define __L2C_PRESENT 1U
++#define L2C_310_BASE  0xF8F02000UL
++
+ #endif /* !_ASMLANGUAGE */
+ 
+ #endif /* _SOC__H_ */
+-- 
+2.43.0
+
+
+From 399a9e9214d31e699e327ee58c87f73403443170 Mon Sep 17 00:00:00 2001
+From: Nikos Alexo <nalexopo@gmail.com>
+Date: Sat, 28 Nov 2026 23:25:36 +0200
+Subject: [PATCH 2/2] review changes
+
+---
+ arch/arm/core/cortex_a_r/cache.c | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/core/cortex_a_r/cache.c b/arch/arm/core/cortex_a_r/cache.c
+index 1df3836bb5a..3f06921f959 100644
+--- a/arch/arm/core/cortex_a_r/cache.c
++++ b/arch/arm/core/cortex_a_r/cache.c
+@@ -31,7 +31,6 @@
+ #define L2C_OUTER_CACHE 1
+ 
+ /* PL310 line size is fixed at 32 bytes */
+-#define L2C_LINE_SIZE		32U
+ #define L2C_CONTROL_ENABLE	BIT(0)
+ #define L2C_AUX_ASSOC_16WAY	BIT(16)
+ 
+@@ -49,11 +48,14 @@ static inline bool l2c_is_enabled(void)
+ static void l2c_range_op(volatile uint32_t *op_reg, uintptr_t start,
+ 			 uintptr_t end)
+ {
+-	uintptr_t addr = start & ~(uintptr_t)(L2C_LINE_SIZE - 1U);
++	
++	size_t line_size = arch_dcache_line_size_get();
++	uintptr_t addr = start & ~(uintptr_t)(line_size - 1U);
+ 
+-	while (addr < end) {
++	while (addr < end)
++	{
+ 		*op_reg = (uint32_t)addr;
+-		addr += L2C_LINE_SIZE;
++		addr += line_size;
+ 	}
+ 	L2C_Sync();
+ }
+@@ -78,15 +80,16 @@ static void l2c_flush_and_invd_range(uintptr_t start, uintptr_t end)
+  */
+ static void l2c_invd_range(uintptr_t start, uintptr_t end)
+ {
+-	const uintptr_t mask = L2C_LINE_SIZE - 1U;
++	size_t line_size = arch_dcache_line_size_get();
++	const uintptr_t mask = line_size - 1U;
+ 
+-	if (!l2c_is_enabled() || (start >= end)) {
++	if (start >= end) {
+ 		return;
+ 	}
+ 
+ 	if ((start & mask) != 0U) {
+ 		L2C_310->CLEAN_INV_LINE_PA = (uint32_t)(start & ~mask);
+-		start = (start & ~mask) + L2C_LINE_SIZE;
++		start = (start & ~mask) + line_size;
+ 	}
+ 
+ 	if (((end & mask) != 0U) && (end > start)) {
+@@ -205,7 +208,7 @@ int arch_dcache_flush_and_invd_all(void)
+ 
+ #ifdef L2C_OUTER_CACHE
+ 	barrier_dsync_fence_full();
+-	l2c_flush_all(true);
++	L2C_CleanInvAllByWay();
+ #endif
+ 
+ 	return 0;
+-- 
+2.43.0
+

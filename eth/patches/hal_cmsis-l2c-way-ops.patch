@@ -1,0 +1,117 @@
+From 52e8d8d24b5619593ee66762b08a98cd8269757f Mon Sep 17 00:00:00 2001
+From: Nikos Alexo <nalexopo@gmail.com>
+Date: Sat, 28 Nov 2026 23:27:49 +0200
+Subject: [PATCH] Changes in L2cache related to ethernet
+
+---
+ CMSIS/Core_A/Include/core_ca.h | 75 +++++++++++++++++++++++-----------
+ 1 file changed, 51 insertions(+), 24 deletions(-)
+
+diff --git a/CMSIS/Core_A/Include/core_ca.h b/CMSIS/Core_A/Include/core_ca.h
+index c4f9269..b7d8cf9 100644
+--- a/CMSIS/Core_A/Include/core_ca.h
++++ b/CMSIS/Core_A/Include/core_ca.h
+@@ -1034,6 +1034,18 @@ __STATIC_FORCEINLINE void L1C_CleanInvalidateDCacheAll(void) {
+ 
+ /* ##########################  L2 Cache functions  ################################# */
+ #if (__L2C_PRESENT == 1U) || defined(DOXYGEN)
++
++/*L2C Defines */
++#define L2C_AUX_ASSOC_16WAY BIT(16)
++
++
++
++typedef enum{
++	L2C_CLEAN,		
++	L2C_INV,
++	L2C_INVCLEAN	
++}l2c_op;
++
+ /** \brief Cache Sync operation by writing CACHE_SYNC register.
+ */
+ __STATIC_INLINE void L2C_Sync(void)
+@@ -1057,42 +1069,57 @@ __STATIC_INLINE int L2C_GetType (void)
+   return L2C_310->CACHE_TYPE;
+ }
+ 
++__STATIC_INLINE void L2C_CacheWayOps (l2c_op op)
++{
++  volatile uint32_t *way_reg;
++	uint32_t ways;
++
++	switch(op)
++  { 
++    case L2C_CLEAN:
++      way_reg =  &L2C_310->CLEAN_WAY;
++    break;
++    case L2C_INV:
++      way_reg =  &L2C_310->INV_WAY;
++    break;
++    case L2C_INVCLEAN:
++      way_reg = &L2C_310->CLEAN_INV_WAY;
++    break;
++    default:
++      way_reg = &L2C_310->CLEAN_INV_WAY;
++    break;
++  }
++  
++  ways = ((L2C_310->AUX_CNT & L2C_AUX_ASSOC_16WAY) != 0U) ? 0xFFFFU : 0xFFU;
++	*way_reg = ways;
++  
++  /* Background operation wait*/
++	while ((*way_reg & ways) != 0U);
++	L2C_Sync(); 
++}
++
++/** \brief Clean all cache by way
++*/
++__STATIC_INLINE void L2C_CleanAllByWay (void)
++{
++  L2C_CacheWayOps(L2C_CLEAN);
++}
++
+ /** \brief Invalidate all cache by way
+ */
+ __STATIC_INLINE void L2C_InvAllByWay (void)
+ {
+-  unsigned int assoc;
+-
+-  if (L2C_310->AUX_CNT & (1U << 16U)) {
+-    assoc = 16U;
+-  } else {
+-    assoc =  8U;
+-  }
+-  
+-  L2C_310->INV_WAY = (1U << assoc) - 1U;
+-  while(L2C_310->INV_WAY & ((1U << assoc) - 1U)); //poll invalidate
+-
+-  L2C_Sync();
++  L2C_CacheWayOps(L2C_INV);
+ }
+ 
+ /** \brief Clean and Invalidate all cache by way
+ */
+ __STATIC_INLINE void L2C_CleanInvAllByWay (void)
+ {
+-  unsigned int assoc;
+-
+-  if (L2C_310->AUX_CNT & (1U << 16U)) {
+-    assoc = 16U;
+-  } else {
+-    assoc =  8U;
+-  }
+-
+-  L2C_310->CLEAN_INV_WAY = (1U << assoc) - 1U;
+-  while(L2C_310->CLEAN_INV_WAY & ((1U << assoc) - 1U)); //poll invalidate
+-
+-  L2C_Sync();
++  L2C_CacheWayOps(L2C_INVCLEAN);
+ }
+ 
++
+ /** \brief Enable Level 2 Cache
+ */
+ __STATIC_INLINE void L2C_Enable(void)
+-- 
+2.43.0
+
