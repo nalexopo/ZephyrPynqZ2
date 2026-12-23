@@ -12,6 +12,9 @@
 
 #include "pynqz2-pinctrl.dtsi"
 
+&psgpio { status = "okay"; };
+&psgpio_bank2 { status = "okay"; };
+
 / {
 	model = "TUL pynqZ2 board";
 	compatible = "tul,pynqz2", "xlnx,zynq-7000";
@@ -24,6 +27,8 @@
 	};
 
 	aliases {
+		led0 = &led0;
+        sw0 = &btn0;
 
 	};
 
@@ -49,6 +54,31 @@
 		/* 512 MiB DDR at 0x0; the first 1 MiB is not usable from the CPU */
 		reg = <0x00100000 DT_SIZE_M(511)>;
 	};
+
+	leds{
+          compatible = "gpio-leds";
+          led0: led_0 { gpios = <&psgpio_bank2 0 GPIO_ACTIVE_HIGH>; label = "LD0"; };
+          led1: led_1 { gpios = <&psgpio_bank2 1 GPIO_ACTIVE_HIGH>; label = "LD1"; };
+          led2: led_2 { gpios = <&psgpio_bank2 2 GPIO_ACTIVE_HIGH>; label = "LD2"; };
+          led3: led_3 { gpios = <&psgpio_bank2 3 GPIO_ACTIVE_HIGH>; label = "LD3"; };
+          ld4_r: ld4_r { gpios = <&psgpio_bank2 4 GPIO_ACTIVE_HIGH>; label = "LD4 R"; };
+          ld4_g: ld4_g { gpios = <&psgpio_bank2 5 GPIO_ACTIVE_HIGH>; label = "LD4 G"; };
+          ld4_b: ld4_b { gpios = <&psgpio_bank2 6 GPIO_ACTIVE_HIGH>; label = "LD4 B"; };
+          ld5_r: ld5_r { gpios = <&psgpio_bank2 7 GPIO_ACTIVE_HIGH>; label = "LD5 R"; };
+          ld5_g: ld5_g { gpios = <&psgpio_bank2 8 GPIO_ACTIVE_HIGH>; label = "LD5 G"; };
+          ld5_b: ld5_b { gpios = <&psgpio_bank2 9 GPIO_ACTIVE_HIGH>; label = "LD5 B"; };
+    };
+
+    buttons{
+          compatible = "gpio-keys";
+          btn0: btn_0 { gpios = <&psgpio_bank2 10 GPIO_ACTIVE_HIGH>; label = "BTN0"; };
+          btn1: btn_1 { gpios = <&psgpio_bank2 11 GPIO_ACTIVE_HIGH>; label = "BTN1"; };
+          btn2: btn_2 { gpios = <&psgpio_bank2 12 GPIO_ACTIVE_HIGH>; label = "BTN2"; };
+          btn3: btn_3 { gpios = <&psgpio_bank2 13 GPIO_ACTIVE_HIGH>; label = "BTN3"; };
+          sw_0: sw_0  { gpios = <&psgpio_bank2 14 GPIO_ACTIVE_HIGH>; label = "SW0"; };
+          sw_1: sw_1  { gpios = <&psgpio_bank2 15 GPIO_ACTIVE_HIGH>; label = "SW1"; };
+    };
+
 
 };
 
