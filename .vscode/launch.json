@@ -28,12 +28,12 @@
             ],
             "gdbPath": "arm-none-eabi-gdb",
             "overrideLaunchCommands": [
-                "monitor pynqz2_prepare ${workspaceFolder}/boards/tul/pynqz2/support/qspifsbl.elf",
+                "monitor pynqz2_prepare ${workspaceFolder}/boards/tul/pynqz2/support/fsbl.elf ${workspaceFolder}/boards/tul/pynqz2/support/design_1_wrapper.bit",
                 "load",
                 "set $pc = 0x00100000"
             ],
             "overrideRestartCommands": [
-                "monitor pynqz2_prepare ${workspaceFolder}/boards/tul/pynqz2/support/qspifsbl.elf",
+                "monitor pynqz2_prepare ${workspaceFolder}/boards/tul/pynqz2/support/fsbl.elf ${workspaceFolder}/boards/tul/pynqz2/support/design_1_wrapper.bit",
                 "load",
                 "set $pc = 0x00100000"
             ],
