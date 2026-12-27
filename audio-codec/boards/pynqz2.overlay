@@ -1,0 +1,24 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/ {
+	/* I2C reference clock: CPU_1x = 650 MHz / 6. Enabled by the FSBL. */
+	cpu_1x: cpu-1x {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <108333333>;
+	};
+
+	/* PYNQ audio_codec_ctrl IP in the PL; must match the Vivado address map */
+	audio_i2s: audio-i2s@43c00000 {
+		reg = <0x43c00000 0x1000>;
+	};
+};
+
+/* Routed through EMIO to the ADAU1761 (SCL U9, SDA T9) */
+&i2c1 {
+	status = "okay";
+	clocks = <&cpu_1x>;
+	clock-frequency = <100000>;
+};

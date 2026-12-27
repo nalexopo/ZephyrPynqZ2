@@ -1,0 +1,11 @@
+sample:
+  description: ADAU1761 audio codec loopback on the PYNQ-Z2
+  name: audio codec
+tests:
+  sample.audio.adau1761:
+    tags:
+      - audio
+      - i2c
+    platform_allow:
+      - pynqz2
+    build_only: true
